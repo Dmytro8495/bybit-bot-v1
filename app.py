@@ -3,38 +3,63 @@ import pandas as pd
 import json
 from urllib.request import urlopen, Request
 
-st.set_page_config(page_title='Market Lab V3', layout='wide')
-st.title('Market Lab V3 — история рынка')
-st.caption('Учебная статистика. Без торговых сигналов и ордеров. Источник: CoinGecko.')
-coins={'BTC':'bitcoin','ETH':'ethereum','SOL':'solana','XRP':'ripple','BNB':'binancecoin','DOGE':'dogecoin','TRX':'tron','ADA':'cardano','AVAX':'avalanche-2','LINK':'chainlink'}
-coin=st.selectbox('Актив', list(coins))
-days=st.selectbox('Исторический период, дней',[30,90,365],index=1)
+st.set_page_config(page_title='Market Lab V4', layout='wide')
+st.title('Market Lab V4 — историческая аналитика')
+st.caption('Источник: CoinGecko. Учебная статистика завершённых дней UTC. Без сигналов, прогнозов и ордеров.')
+COINS={'BTC':'bitcoin','ETH':'ethereum','SOL':'solana','XRP':'ripple','BNB':'binancecoin','DOGE':'dogecoin','TRX':'tron','ADA':'cardano','AVAX':'avalanche-2','LINK':'chainlink'}
 @st.cache_data(ttl=3600)
-def history(coin_id, days):
-    url=f'https://api.coingecko.com/api/v3/coins/{coin_id}/market_chart?vs_currency=usd&days={days}'
-    with urlopen(Request(url,headers={'Accept':'application/json','User-Agent':'MarketLabEducation/3'}),timeout=20) as r:
+def history(cid):
+    url=f'https://api.coingecko.com/api/v3/coins/{cid}/market_chart?vs_currency=usd&days=365'
+    with urlopen(Request(url,headers={'Accept':'application/json','User-Agent':'MarketLabEducation/4'}),timeout=15) as r:
         data=json.load(r)
     frames=[]
-    for key,label in [('prices','Цена USD'),('total_volumes','Объём за 24 часа USD')]:
-        df=pd.DataFrame(data[key],columns=['Дата',label])
-        df['Дата']=pd.to_datetime(df['Дата'],unit='ms',utc=True)
-        frames.append(df.set_index('Дата'))
-    return pd.concat(frames,axis=1).sort_index().resample('D').last().dropna().iloc[:-1]
+    for key,label in [('prices','Цена USD'),('total_volumes','Объём 24ч USD')]:
+        x=pd.DataFrame(data[key],columns=['Дата',label])
+        x['Дата']=pd.to_datetime(x['Дата'],unit='ms',utc=True)
+        frames.append(x.set_index('Дата').resample('D').last())
+    df=pd.concat(frames,axis=1).sort_index()
+    return df.loc[df.index < pd.Timestamp.now(tz='UTC').normalize()].dropna()
+
+def indicators(df):
+    x=df.copy(); p=x['Цена USD']
+    for n in (50,200): x[f'EMA {n}']=p.ewm(span=n,adjust=False,min_periods=n).mean()
+    d=p.diff(); g=d.clip(lower=0).ewm(alpha=1/14,adjust=False,min_periods=14).mean(); l=(-d.clip(upper=0)).ewm(alpha=1/14,adjust=False,min_periods=14).mean()
+    x['RSI 14']=(100-100/(1+g/l.replace(0,float('nan')))).mask((l==0)&(g>0),100).mask((l==0)&(g==0),50)
+    x['MACD']=p.ewm(span=12,adjust=False,min_periods=12).mean()-p.ewm(span=26,adjust=False,min_periods=26).mean()
+    x['Линия MACD']=x['MACD'].ewm(span=9,adjust=False,min_periods=9).mean()
+    return x
+
+if st.button('Обновить данные'):
+    history.clear()
+coin=st.selectbox('Актив',list(COINS)); days=st.selectbox('Период, дней',[30,90,180,365],index=1)
 try:
-    df=history(coins[coin],days)
+    full=history(COINS[coin]); df=indicators(full).tail(days)
     if len(df)<2: raise ValueError('Недостаточно данных')
 except Exception:
-    st.warning('Исторические данные временно недоступны. Возможно, источник ограничил запросы. Попробуйте позже.')
-    st.stop()
-st.caption('Последний завершённый день UTC: '+str(df.index[-1].date()))
-p=df['Цена USD']
-a,b,c=st.columns(3)
-a.metric('Средняя цена за период',f'${p.mean():,.4f}')
-b.metric('Изменение за период',f'{(p.iloc[-1]/p.iloc[0]-1)*100:.2f}%')
-c.metric('Дневная волатильность',f'{p.pct_change().std()*100:.2f}%')
-st.subheader('Исторические цены')
-st.line_chart(p)
-st.subheader('Исторический объём за 24 часа')
-st.bar_chart(df['Объём за 24 часа USD'])
-st.dataframe(df.tail(30),use_container_width=True)
-st.caption('Дневная волатильность — стандартное отклонение дневных процентных изменений. Данные не являются прогнозом.')
+    st.warning('Источник временно недоступен. Попробуйте позже.'); st.stop()
+p=df['Цена USD']; st.caption(f'Данные: {df.index[0].date()} — {df.index[-1].date()} UTC. Наблюдений: {len(df)}')
+a,b,c=st.columns(3); a.metric('Средняя цена',f'${p.mean():,.4f}'); b.metric('Изменение за период',f'{(p.iloc[-1]/p.iloc[0]-1)*100:.2f}%'); c.metric('Дневная волатильность',f'{p.pct_change().std()*100:.2f}%')
+a,b=st.columns(2); a.metric('Минимум дневных цен',f'${p.min():,.4f}'); b.metric('Максимум дневных цен',f'${p.max():,.4f}')
+st.subheader('Исторические цены и EMA'); st.line_chart(df[['Цена USD','EMA 50','EMA 200']]); st.caption('EMA рассчитаны по доступной годовой истории; начальные значения могут отсутствовать.')
+st.subheader('RSI 14'); st.line_chart(df['RSI 14']); st.subheader('MACD'); st.line_chart(df[['MACD','Линия MACD']]); st.subheader('Исторический объём за 24 часа'); st.bar_chart(df['Объём 24ч USD'])
+st.download_button('Скачать историю CSV',df.to_csv().encode('utf-8-sig'),f'{coin}_history.csv','text/csv')
+st.subheader('Сравнение 10 активов'); st.caption('По запросу: до 10 загрузок. При ограничении API таблица может быть неполной. Сравнение нормировано к 100 на общей первой дате.')
+if st.checkbox('Показать сравнительную таблицу и график'):
+    series={}; failed=[]
+    with st.spinner('Загрузка истории…'):
+        for name,cid in COINS.items():
+            try:
+                s=history(cid)['Цена USD'].tail(days)
+                if len(s)<2: raise ValueError()
+                series[name]=s
+            except Exception: failed.append(name)
+    if failed: st.warning('Нет данных: '+', '.join(failed))
+    if series:
+        common=pd.concat(series,axis=1,join='inner').dropna()
+        if len(common)>=2:
+            table=pd.DataFrame({'Изменение %':(common.iloc[-1]/common.iloc[0]-1)*100,'Средняя цена USD':common.mean(),'Дневная волатильность %':common.pct_change().std()*100})
+            st.caption(f'Общий период: {common.index[0].date()} — {common.index[-1].date()}')
+            st.dataframe(table.round(4)); st.line_chart(common/common.iloc[0]*100)
+            st.download_button('Скачать сравнение CSV',table.to_csv().encode('utf-8-sig'),'comparison.csv','text/csv')
+        else: st.info('Недостаточно общих дат для сравнения.')
+st.caption('Волатильность — стандартное отклонение дневных изменений. Индикаторы описывают прошлые данные, а не будущую доходность.')
